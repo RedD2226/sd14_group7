@@ -27,6 +27,7 @@ from ...pipelines.pipeline_utils import DiffusionPipeline
 from ...schedulers import FlowMatchEulerDiscreteScheduler, KarrasDiffusionSchedulers
 from ...utils import (
     USE_PEFT_BACKEND,
+    deprecate,
     is_torch_xla_available,
     logging,
     replace_example_docstring,
@@ -50,7 +51,6 @@ PipelineMaskInput = Union[
     torch.FloatTensor, Image.Image, List[Image.Image], List[torch.FloatTensor], np.ndarray, List[np.ndarray]
 ]
 
-# TODO: Update example docstring
 EXAMPLE_DOC_STRING = """
     Example:
     ```python
@@ -59,7 +59,7 @@ EXAMPLE_DOC_STRING = """
     from diffusers.modular_pipelines import ModularPipeline
 
     torch.set_grad_enabled(False)
-    vlm_pipe = ModularPipelineBlocks.from_pretrained("briaai/FIBO-VLM-prompt-to-JSON", trust_remote_code=True)
+    vlm_pipe = ModularPipeline.from_pretrained("briaai/FIBO-VLM-prompt-to-JSON", trust_remote_code=True)
     vlm_pipe = vlm_pipe.init_pipeline()
 
     pipe = BriaFiboEditPipeline.from_pretrained(
@@ -265,7 +265,7 @@ class BriaFiboEditPipeline(DiffusionPipeline, FluxLoraLoaderMixin):
             scheduler=scheduler,
         )
 
-        self.vae_scale_factor = 16
+        self.vae_scale_factor = self.vae.config.scale_factor_spatial if getattr(self, "vae", None) else 16
         self.image_processor = VaeImageProcessor(vae_scale_factor=self.vae_scale_factor)  # * 2)
         self.default_sample_size = 32  # 64
 
@@ -882,6 +882,12 @@ class BriaFiboEditPipeline(DiffusionPipeline, FluxLoraLoaderMixin):
         else:
             seq_len = (height // self.vae_scale_factor) * (width // self.vae_scale_factor)
 
+        if timesteps is not None:
+            deprecate(
+                "timesteps",
+                "1.0.0",
+                "Passing `timesteps` to `__call__` is deprecated and has no effect; it will be removed in a future version.",
+            )
         sigmas = np.linspace(1.0, 1 / num_inference_steps, num_inference_steps)
 
         mu = calculate_shift(
@@ -1043,6 +1049,9 @@ class BriaFiboEditPipeline(DiffusionPipeline, FluxLoraLoaderMixin):
         latents_scaled = [(latent - latents_mean) * latents_std for latent in image_latents_cthw]
         image_latents_cthw = torch.concat(latents_scaled, dim=0)
         image_latents_bchw = image_latents_cthw[:, :, 0, :, :]
+
+        repeat_by = batch_size // image_latents_bchw.shape[0]
+        image_latents_bchw = image_latents_bchw.repeat_interleave(repeat_by, dim=0)
 
         image_latent_height, image_latent_width = image_latents_bchw.shape[2:]
         image_latents_bsd = self._pack_latents_no_patch(
